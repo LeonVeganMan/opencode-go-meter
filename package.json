@@ -5,7 +5,9 @@
   "private": false,
   "type": "module",
   "exports": {
-    "./tui": "./tui.tsx"
+    ".": "./src/server.ts",
+    "./tui": "./tui.tsx",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "scripts": {
     "test": "bun test"
@@ -14,6 +16,7 @@
     "tui.tsx",
     "settings.tsx",
     "src",
+    "gui",
     "assets"
   ],
   "keywords": [

@@ -116,6 +116,14 @@ everything else keeps its default.
 
 The click target is the whole row, not just the text.
 
+### Desktop (GUI)
+
+The package also ships a Desktop GUI part: the same plan windows are published to the model picker's
+native Go usage meter (`Models.SetGoUsage`), and a **Go usage** side panel (`Go usage: Toggle panel`
+in the palette, or `/go-usage`) mirrors them with progress bars beside the session's context usage.
+Approve the `network` and `process` capabilities the first time Desktop asks. The cache row, forecasts
+and settings stay TUI-only for now.
+
 ## Screenshots
 
 Sidebar — the context row and the three plan windows. The `(!)` marks a window whose current pace

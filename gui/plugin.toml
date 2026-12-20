@@ -1,0 +1,7 @@
+id = "opencode-go-meter"
+name = "Go Usage"
+version = "1.0.0"
+contract = "1.22"
+entry = "init.ts"
+description = "OpenCode Go plan windows in the Desktop model picker"
+capabilities = ["network", "process"]

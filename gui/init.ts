@@ -1,0 +1,181 @@
+import plugin from "@opencode/plugin"
+import ui from "@opencode/ui"
+
+// Desktop counterpart of the TUI meter: publish the Go windows to the model
+// picker's native usage meter (Models.SetGoUsage) and mirror them, with the
+// session's context usage, in a "Go usage" side panel. The auth key is read
+// from ~/.local/share/opencode/auth.json via a supervised process (the GUI
+// sandbox has no fs access to the home dir) and never logged. The TUI's
+// richer rows (cache, forecast) stay TUI-only for now.
+type Win = "rolling" | "weekly" | "monthly"
+type UsageWindow = { percent: number; resetsAt: string; status: string }
+type Usage = Partial<Record<Win, UsageWindow>>
+
+const USAGE_URL = "https://opencode.ai/zen/go/v1/usage"
+const WINDOW_KEYS: Win[] = ["rolling", "weekly", "monthly"]
+const WINDOW_LABELS: Record<Win, string> = { rolling: "5h", weekly: "Weekly", monthly: "Monthly" }
+const REFRESH_MS = 30_000
+
+function isUsageWindow(value: unknown): value is UsageWindow {
+  const window = value as UsageWindow | null | undefined
+  return (
+    !!window &&
+    typeof window.percent === "number" &&
+    typeof window.resetsAt === "string" &&
+    !Number.isNaN(Date.parse(window.resetsAt))
+  )
+}
+
+// Total for `unknown`, mirroring src/usage.ts parseUsage: an unrecognised
+// payload becomes null and the meter clears instead of crashing the half.
+function parseUsage(raw: unknown): Usage | null {
+  const sent = (raw as { usage?: Record<string, unknown> } | null | undefined)?.usage
+  if (!sent || typeof sent !== "object") return null
+  const usage: Usage = {}
+  for (const key of WINDOW_KEYS) {
+    const window = sent[key]
+    if (isUsageWindow(window)) {
+      usage[key] = {
+        percent: window.percent,
+        resetsAt: window.resetsAt,
+        status: typeof window.status === "string" ? window.status : "",
+      }
+    }
+  }
+  return Object.keys(usage).length > 0 ? usage : null
+}
+
+export default plugin.defineWindow((ctx) => {
+  const Models = ctx.GetService("Models")
+  const Http = ctx.GetService("Http")
+  const Process = ctx.GetService("Process")
+  const Sessions = ctx.GetService("Sessions")
+  const Layout = ctx.GetService("Layout")
+  const changed = ctx.CreateSignal()
+
+  let lastFetch = 0
+  let fetching = false
+  let usage: Usage | null = null
+  let contextPct: number | undefined
+
+  function updateContext() {
+    const routed = Sessions.Routed()
+    if (routed?.usage && routed.providerId && routed.modelId) {
+      const info = Models.Get(routed.providerId, routed.modelId)
+      if (info?.contextLimit) {
+        const used =
+          routed.usage.input + routed.usage.output + routed.usage.reasoning +
+          routed.usage.cacheRead + routed.usage.cacheWrite
+        contextPct = (used / info.contextLimit) * 100
+      }
+    }
+  }
+
+  async function refresh() {
+    updateContext()
+    if (fetching || Date.now() - lastFetch < REFRESH_MS) {
+      changed.Fire()
+      return
+    }
+    fetching = true
+    try {
+      const cat = await Process.RunAsync({
+        program: "sh",
+        args: ["-c", "cat ~/.local/share/opencode/auth.json 2>/dev/null"],
+        timeout: 10,
+      })
+      const key = (JSON.parse(cat.stdout || "{}") as Record<string, { key?: unknown }>)?.["opencode-go"]?.key
+      if (typeof key !== "string" || !key.length) {
+        Models.SetGoUsage(undefined)
+        usage = null
+        changed.Fire()
+        return
+      }
+      const res = await Http.FetchAsync({
+        url: USAGE_URL,
+        headers: {
+          Authorization: `Bearer ${key}`,
+          Accept: "application/json",
+          "User-Agent": "opencode/2.0.26",
+        },
+        timeout: 20,
+      })
+      lastFetch = Date.now()
+      if (!res.ok) return
+      usage = parseUsage(res.json)
+      if (!usage) {
+        Models.SetGoUsage(undefined)
+        changed.Fire()
+        return
+      }
+      const go: Record<string, { percent: number; limited: boolean; resetsAt: number }> = {}
+      for (const keyName of WINDOW_KEYS) {
+        const window = usage[keyName]
+        if (!window) continue
+        go[keyName] = {
+          percent: window.percent,
+          limited: window.percent >= 100 || window.status.toLowerCase().includes("limit"),
+          resetsAt: Date.parse(window.resetsAt),
+        }
+      }
+      Models.SetGoUsage(go as any)
+      changed.Fire()
+    } catch {
+      // Keep the previous meter on transient failures.
+    } finally {
+      fetching = false
+    }
+  }
+
+  const bar = (label: string, percent: number, note?: string) =>
+    ui.col({ gap: 4 }, [
+      ui.row({ gap: 8 }, [
+        ui.text(label, { weight: "semibold" }),
+        ui.text(`${Math.round(percent)}%`, { color: percent >= 90 ? "text-danger" : percent >= 70 ? "text-warning" : "text-weak" }),
+        ui.spacer(),
+        ...(note ? [ui.text(note, { color: "text-weak" })] : []),
+      ]),
+      ui.progressBar({
+        value: Math.max(0, Math.min(100, percent)),
+        tone: percent >= 90 ? "danger" : percent >= 70 ? "warning" : "accent",
+        height: 8,
+      }),
+    ])
+
+  ctx.AddPanel({
+    id: "usage",
+    title: "Go usage",
+    description: "Session context and OpenCode Go plan windows",
+    onFocus: () => {
+      void refresh()
+    },
+    render: (view: any, props: { sessionId: string }) =>
+      view.Memo("go-usage-panel", `${props.sessionId}:${changed.Version()}`, () =>
+        ui.col({ gap: 14, pad: 12 }, [
+          ui.text("Go usage", { weight: "semibold" }),
+          ...(contextPct !== undefined ? [bar("Context", contextPct)] : []),
+          ...(usage
+            ? WINDOW_KEYS.filter((keyName) => usage?.[keyName]).map((keyName) => {
+                const window = usage![keyName]!
+                return bar(
+                  WINDOW_LABELS[keyName],
+                  window.percent,
+                  `resets ${window.resetsAt.slice(0, 16).replace("T", " ")}`,
+                )
+              })
+            : [ui.text("No usage data", { color: "text-weak" })]),
+        ]),
+      ),
+  })
+
+  ctx.AddCommand({
+    id: "open",
+    title: "Go usage: Toggle panel",
+    group: "Go usage",
+    slash: { name: "go-usage" },
+    run: () => Layout.TogglePanel("usage"),
+  })
+
+  void refresh()
+  Sessions.Changed.Connect(() => void refresh())
+})
