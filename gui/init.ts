@@ -210,11 +210,13 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
-  const bar = (label: string, percent: number, note?: string, alert = false) =>
+  const bar = (label: string, percent: number, note?: string, alert = false, decimals = 0) =>
     ui.col({ gap: 4 }, [
       ui.row({ gap: 8 }, [
         ui.text(label, { weight: "semibold" }),
-        ui.text(`${Math.round(percent)}%`, { color: alert || percent >= 90 ? "text-danger" : percent >= 70 ? "text-warning" : "text-weak" }),
+        ui.text(decimals ? `${(Math.floor(percent * 10) / 10).toFixed(1)}%` : `${Math.round(percent)}%`, {
+          color: alert || percent >= 90 ? "status-danger" : percent >= 70 ? "status-warning" : "text-weak",
+        }),
         ui.spacer(),
         ...(note ? [ui.text(note, { color: "text-weak" })] : []),
       ]),
@@ -245,6 +247,8 @@ export default plugin.defineWindow((ctx) => {
                   cacheTrendVal === undefined || Math.abs(cacheTrendVal) < 0.05
                     ? undefined
                     : `${cacheTrendVal > 0 ? "↑" : "↓"}${Math.abs(cacheTrendVal).toFixed(1)}%`,
+                  false,
+                  1,
                 ),
               ]
             : []),
