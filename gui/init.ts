@@ -70,6 +70,23 @@ function projected(win: Win, resetsAt: string, percent: number, minElapsedPct = 
   return Math.round((percent * total) / elapsed)
 }
 
+// Detail line helpers, mirroring src/windows.ts remaining/humanize.
+function elapsedPct(win: Win, resetsAt: string): number {
+  const now = new Date()
+  const start = windowStart(win, resetsAt)
+  const total = (new Date(resetsAt).getTime() - start.getTime()) / 1000
+  return total > 0 ? Math.max(0, Math.min(100, ((now.getTime() - start.getTime()) / 1000 / total) * 100)) : 0
+}
+function countdown(resetsAt: string): string {
+  const secs = Math.max(0, Math.trunc((new Date(resetsAt).getTime() - Date.now()) / 1000))
+  const days = Math.trunc(secs / 86400)
+  const hours = Math.trunc((secs % 86400) / 3600)
+  const mins = Math.trunc((secs % 3600) / 60)
+  if (days) return hours ? `${days}d ${hours}h` : `${days}d`
+  if (hours) return mins ? `${hours}h ${mins}m` : `${hours}h`
+  return `${mins}m`
+}
+
 type CacheTokens = { input?: number; cache?: { read?: number; write?: number } }
 function cacheRate(tokens: CacheTokens | undefined): number | undefined {
   if (!tokens) return undefined
@@ -238,7 +255,7 @@ export default plugin.defineWindow((ctx) => {
                 return bar(
                   WINDOW_LABELS[keyName],
                   window.percent,
-                  `resets ${window.resetsAt.slice(0, 16).replace("T", " ")}${pace !== null && pace > window.percent ? ` · reaches ${pace}% pace` : ""}`,
+                  `resets in ${countdown(window.resetsAt)} · ${Math.round(elapsedPct(keyName, window.resetsAt))}% elapsed${pace !== null && pace > window.percent ? ` · reaches ${pace}% pace` : ""}`,
                   pace !== null && pace > 100,
                 )
               })
