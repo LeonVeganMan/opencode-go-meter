@@ -107,6 +107,7 @@ export default plugin.defineWindow((ctx) => {
   let lastFetch = 0
   let fetching = false
   let usage: Usage | null = null
+  const lastWindowState: Record<string, { percent: number; resetsAt: string }> = {}
   let contextPct: number | undefined
   let cacheHitPct: number | undefined
   let cacheTrendVal: number | undefined
@@ -150,6 +151,25 @@ export default plugin.defineWindow((ctx) => {
       // No cache row until a later refresh manages it.
     } finally {
       cacheFetching = false
+    }
+  }
+
+  function notifyWindows(next: Usage) {
+    const Toast = ctx.GetService("Toast")
+    for (const keyName of WINDOW_KEYS) {
+      const window = next[keyName]
+      if (!window) continue
+      const prev = lastWindowState[keyName]
+      const label = WINDOW_LABELS[keyName]
+      if (prev && prev.resetsAt !== window.resetsAt) {
+        Toast.Success(`${label} window reset`, `Resets again in ${countdown(window.resetsAt)}`)
+      } else if (prev && prev.resetsAt === window.resetsAt) {
+        if (prev.percent < 90 && window.percent >= 90)
+          Toast.Error(`${label} at ${Math.round(window.percent)}%`, `Resets in ${countdown(window.resetsAt)}`)
+        else if (prev.percent < 70 && window.percent >= 70)
+          Toast.Info(`${label} at ${Math.round(window.percent)}%`, `Resets in ${countdown(window.resetsAt)}`)
+      }
+      lastWindowState[keyName] = { percent: window.percent, resetsAt: window.resetsAt }
     }
   }
 
@@ -201,6 +221,7 @@ export default plugin.defineWindow((ctx) => {
           resetsAt: Date.parse(window.resetsAt),
         }
       }
+      notifyWindows(usage)
       Models.SetGoUsage(go as any)
       changed.Fire()
     } catch {
