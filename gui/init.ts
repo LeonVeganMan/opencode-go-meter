@@ -45,11 +45,45 @@ function parseUsage(raw: unknown): Usage | null {
   return Object.keys(usage).length > 0 ? usage : null
 }
 
+// Forecast math mirrored from src/windows.ts projected(): where this window
+// lands at its reset if usage keeps the average pace since it opened.
+const WINDOW_SECONDS: Record<string, number> = { rolling: 5 * 3600, weekly: 7 * 86400 }
+function minusMonth(dt: Date): Date {
+  const month = (dt.getUTCMonth() + 11) % 12
+  const year = dt.getUTCMonth() === 0 ? dt.getUTCFullYear() - 1 : dt.getUTCFullYear()
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
+  const shifted = new Date(dt.getTime())
+  shifted.setUTCFullYear(year, month, Math.min(dt.getUTCDate(), lastDay))
+  return shifted
+}
+function windowStart(win: Win, resetsAt: string): Date {
+  const reset = new Date(resetsAt)
+  if (win === "monthly") return minusMonth(reset)
+  return new Date(reset.getTime() - WINDOW_SECONDS[win] * 1000)
+}
+function projected(win: Win, resetsAt: string, percent: number, minElapsedPct = 5): number | null {
+  const now = new Date()
+  const start = windowStart(win, resetsAt)
+  const elapsed = (now.getTime() - start.getTime()) / 1000
+  const total = (new Date(resetsAt).getTime() - start.getTime()) / 1000
+  if (elapsed < (total * minElapsedPct) / 100) return null
+  return Math.round((percent * total) / elapsed)
+}
+
+type CacheTokens = { input?: number; cache?: { read?: number; write?: number } }
+function cacheRate(tokens: CacheTokens | undefined): number | undefined {
+  if (!tokens) return undefined
+  const read = tokens.cache?.read ?? 0
+  const total = (tokens.input ?? 0) + read + (tokens.cache?.write ?? 0)
+  return total > 0 ? (read / total) * 100 : undefined
+}
+
 export default plugin.defineWindow((ctx) => {
   const Models = ctx.GetService("Models")
   const Http = ctx.GetService("Http")
   const Process = ctx.GetService("Process")
   const Sessions = ctx.GetService("Sessions")
+  const Server = ctx.GetService("Server")
   const Layout = ctx.GetService("Layout")
   const changed = ctx.CreateSignal()
 
@@ -57,6 +91,10 @@ export default plugin.defineWindow((ctx) => {
   let fetching = false
   let usage: Usage | null = null
   let contextPct: number | undefined
+  let cacheHitPct: number | undefined
+  let cacheTrendVal: number | undefined
+  let lastCacheFetch = 0
+  let cacheFetching = false
 
   function updateContext() {
     const routed = Sessions.Routed()
@@ -71,8 +109,36 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  async function loadCache() {
+    if (cacheFetching || Date.now() - lastCacheFetch < REFRESH_MS) return
+    const routed = Sessions.Routed()
+    if (!routed?.id) return
+    cacheFetching = true
+    try {
+      const res = (await Server.RequestAsync("GET", `/api/session/${routed.id}/message?limit=20&order=desc`)) as any
+      lastCacheFetch = Date.now()
+      const raw = res?.json
+      const messages = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : []
+      const rates: number[] = []
+      for (const message of messages) {
+        if ((message.type ?? message.role) !== "assistant") continue
+        const value = cacheRate(message.tokens)
+        if (value !== undefined) rates.push(value)
+        if (rates.length === 2) break
+      }
+      cacheHitPct = rates[0]
+      cacheTrendVal = rates.length > 1 ? rates[0] - rates[1] : undefined
+      changed.Fire()
+    } catch {
+      // No cache row until a later refresh manages it.
+    } finally {
+      cacheFetching = false
+    }
+  }
+
   async function refresh() {
     updateContext()
+    void loadCache()
     if (fetching || Date.now() - lastFetch < REFRESH_MS) {
       changed.Fire()
       return
@@ -127,17 +193,17 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
-  const bar = (label: string, percent: number, note?: string) =>
+  const bar = (label: string, percent: number, note?: string, alert = false) =>
     ui.col({ gap: 4 }, [
       ui.row({ gap: 8 }, [
         ui.text(label, { weight: "semibold" }),
-        ui.text(`${Math.round(percent)}%`, { color: percent >= 90 ? "text-danger" : percent >= 70 ? "text-warning" : "text-weak" }),
+        ui.text(`${Math.round(percent)}%`, { color: alert || percent >= 90 ? "text-danger" : percent >= 70 ? "text-warning" : "text-weak" }),
         ui.spacer(),
         ...(note ? [ui.text(note, { color: "text-weak" })] : []),
       ]),
       ui.progressBar({
         value: Math.max(0, Math.min(100, percent)),
-        tone: percent >= 90 ? "danger" : percent >= 70 ? "warning" : "accent",
+        tone: alert || percent >= 90 ? "danger" : percent >= 70 ? "warning" : "accent",
         height: 8,
       }),
     ])
@@ -154,13 +220,26 @@ export default plugin.defineWindow((ctx) => {
         ui.col({ gap: 14, pad: 12 }, [
           ui.text("Go usage", { weight: "semibold" }),
           ...(contextPct !== undefined ? [bar("Context", contextPct)] : []),
+          ...(cacheHitPct !== undefined
+            ? [
+                bar(
+                  "Cache",
+                  cacheHitPct,
+                  cacheTrendVal === undefined || Math.abs(cacheTrendVal) < 0.05
+                    ? undefined
+                    : `${cacheTrendVal > 0 ? "↑" : "↓"}${Math.abs(cacheTrendVal).toFixed(1)}%`,
+                ),
+              ]
+            : []),
           ...(usage
             ? WINDOW_KEYS.filter((keyName) => usage?.[keyName]).map((keyName) => {
                 const window = usage![keyName]!
+                const pace = projected(keyName, window.resetsAt, window.percent)
                 return bar(
                   WINDOW_LABELS[keyName],
                   window.percent,
-                  `resets ${window.resetsAt.slice(0, 16).replace("T", " ")}`,
+                  `resets ${window.resetsAt.slice(0, 16).replace("T", " ")}${pace !== null && pace > window.percent ? ` · reaches ${pace}% pace` : ""}`,
+                  pace !== null && pace > 100,
                 )
               })
             : [ui.text("No usage data", { color: "text-weak" })]),
