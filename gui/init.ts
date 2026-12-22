@@ -231,6 +231,8 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  // The note sits under the bar, full width: on the header row a long note
+  // (resets/elapsed/pace, or the cache trend) was clipped at the panel edge.
   const bar = (label: string, percent: number, note?: string, alert = false, decimals = 0) =>
     ui.col({ gap: 4 }, [
       ui.row({ gap: 8 }, [
@@ -238,14 +240,13 @@ export default plugin.defineWindow((ctx) => {
         ui.text(decimals ? `${(Math.floor(percent * 10) / 10).toFixed(1)}%` : `${Math.round(percent)}%`, {
           color: alert || percent >= 90 ? "status-danger" : percent >= 70 ? "status-warning" : "text-weak",
         }),
-        ui.spacer(),
-        ...(note ? [ui.text(note, { color: "text-weak" })] : []),
       ]),
       ui.progressBar({
         value: Math.max(0, Math.min(100, percent)),
         tone: alert || percent >= 90 ? "danger" : percent >= 70 ? "warning" : "accent",
         height: 8,
       }),
+      ...(note ? [ui.text(note, { color: "text-weak", wrap: true })] : []),
     ])
 
   ctx.AddPanel({
