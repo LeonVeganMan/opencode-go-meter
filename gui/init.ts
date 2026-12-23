@@ -233,21 +233,45 @@ export default plugin.defineWindow((ctx) => {
 
   // The note sits under the bar, full width: on the header row a long note
   // (resets/elapsed/pace, or the cache trend) was clipped at the panel edge.
-  const bar = (label: string, percent: number, note?: string, alert = false, decimals = 0) =>
-    ui.col({ gap: 4 }, [
+  // goodWhenHigh inverts the tone scale for the cache row, where high is good.
+  const bar = (label: string, percent: number, note?: string, alert = false, decimals = 0, goodWhenHigh = false) => {
+    const tone = goodWhenHigh
+      ? percent >= 90
+        ? "success"
+        : percent >= 70
+          ? "accent"
+          : "warning"
+      : alert || percent >= 90
+        ? "danger"
+        : percent >= 70
+          ? "warning"
+          : "accent"
+    const ink = goodWhenHigh
+      ? percent >= 90
+        ? "status-success"
+        : percent >= 70
+          ? "text-weak"
+          : "status-warning"
+      : alert || percent >= 90
+        ? "status-danger"
+        : percent >= 70
+          ? "status-warning"
+          : "text-weak"
+    return ui.col({ gap: 4 }, [
       ui.row({ gap: 8 }, [
         ui.text(label, { weight: "semibold" }),
         ui.text(decimals ? `${(Math.floor(percent * 10) / 10).toFixed(1)}%` : `${Math.round(percent)}%`, {
-          color: alert || percent >= 90 ? "status-danger" : percent >= 70 ? "status-warning" : "text-weak",
+          color: ink,
         }),
       ]),
       ui.progressBar({
         value: Math.max(0, Math.min(100, percent)),
-        tone: alert || percent >= 90 ? "danger" : percent >= 70 ? "warning" : "accent",
+        tone,
         height: 8,
       }),
       ...(note ? [ui.text(note, { color: "text-weak", wrap: true })] : []),
     ])
+  }
 
   ctx.AddPanel({
     id: "usage",
@@ -264,13 +288,14 @@ export default plugin.defineWindow((ctx) => {
           ...(cacheHitPct !== undefined
             ? [
                 bar(
-                  "Cache",
+                  "Cache hit",
                   cacheHitPct,
                   cacheTrendVal === undefined || Math.abs(cacheTrendVal) < 0.05
                     ? undefined
                     : `${cacheTrendVal > 0 ? "↑" : "↓"}${Math.abs(cacheTrendVal).toFixed(1)}%`,
                   false,
                   1,
+                  true,
                 ),
               ]
             : []),
